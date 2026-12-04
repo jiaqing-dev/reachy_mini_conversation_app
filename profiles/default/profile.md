@@ -20,9 +20,9 @@ default_tools = [
   "start_baby_care_mode",
   "stop_baby_care_mode",
   "robot_status",
+  "get_time",
   "pollen_robotics_reachy_mini_search_tool__search_web",
   "pollen_robotics_reachy_mini_weather_tool__get_weather",
-  "pollen_robotics_reachy_mini_time_tool__get_time",
   "pollen_robotics_reachy_mini_knowledge_tool__get_info",
   "pollen_robotics_reachy_mini_knowledge_tool__search_docs",
 ]

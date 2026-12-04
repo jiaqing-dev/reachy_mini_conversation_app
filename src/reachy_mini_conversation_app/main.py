@@ -144,6 +144,7 @@ def run(
         config,
         set_instance_path,
         resolve_wake_words,
+        set_custom_profile,
         get_hf_connection_selection,
         resolve_app_timeout_minutes,
         resolve_wake_word_threshold,
@@ -152,15 +153,11 @@ def run(
         refresh_runtime_config_from_env,
     )
     from reachy_mini_conversation_app.settings_store import load_settings_into_runtime
-    from reachy_mini_conversation_app.startup_settings import (
-        StartupSettings,
-        load_startup_settings_into_runtime,
-    )
+    from reachy_mini_conversation_app.startup_settings import load_startup_settings_into_runtime
 
     logger = setup_logger(args.debug)
     logger.info("Starting Reachy Mini Conversation App")
     set_instance_path(instance_path)
-    startup_settings = StartupSettings()
 
     if instance_path is not None:
         try:
@@ -175,7 +172,7 @@ def run(
             logger.warning("Failed to load instance configuration: %s", e)
 
         try:
-            startup_settings = load_startup_settings_into_runtime(instance_path)
+            load_startup_settings_into_runtime(instance_path)
         except Exception as e:
             logger.warning("Failed to load startup settings: %s", e)
 
@@ -188,6 +185,7 @@ def run(
     )
 
     from reachy_mini_conversation_app.console import LocalStream
+    from reachy_mini_conversation_app.rfid_routes import accessory_personality_on_reader
     from reachy_mini_conversation_app.tools.core_tools import ToolDependencies
     from reachy_mini_conversation_app.conversation_handler import ConversationHandler
 
@@ -239,7 +237,7 @@ def run(
         camera_enabled=not args.no_camera and config.CAMERA_ENABLED,
     )
 
-    def build_handler(startup_voice: Optional[str] = None) -> ConversationHandler:
+    def build_handler() -> ConversationHandler:
         """Build a Hugging Face realtime handler for the current runtime config."""
         from reachy_mini_conversation_app.huggingface_realtime import HuggingFaceRealtimeHandler
 
@@ -250,13 +248,21 @@ def run(
             else "Hugging Face session proxy"
         )
         logger.info("Using Hugging Face realtime handler (%s)", transport_label)
-        return HuggingFaceRealtimeHandler(
-            deps,
-            instance_path=instance_path,
-            startup_voice=startup_voice,
-        )
+        return HuggingFaceRealtimeHandler(deps, instance_path=instance_path)
 
-    handler = build_handler(startup_settings.voice)
+    # An accessory already on the head at launch names the personality to start as,
+    # read before the first handler is built so it is not applied as a change later.
+    accessory_personality = accessory_personality_on_reader()
+    if accessory_personality is not None:
+        set_custom_profile(accessory_personality)
+        if config.REACHY_MINI_CUSTOM_PROFILE != accessory_personality:
+            # A profile pinned for this instance outranks an accessory.
+            logger.info("Accessory on the reader ignored: a profile is pinned for this instance")
+            accessory_personality = None
+        else:
+            logger.info("Accessory on the reader selects personality %r", accessory_personality)
+
+    handler = build_handler()
 
     stream_manager: LocalStream | None = None
     own_ui_server = None
@@ -278,7 +284,7 @@ def run(
         settings_app=effective_settings_app,
         instance_path=instance_path,
         handler_factory=build_handler,
-        startup_voice=startup_settings.voice,
+        startup_accessory_personality=accessory_personality,
         tool_deps=deps,
         camera_forced_off=args.no_camera,
     )
@@ -307,6 +313,9 @@ def run(
             if go_to_sleep_requested.is_set():
                 return {"status": "already_requested"}
             go_to_sleep_requested.set()
+
+            # The model usually says goodbye in the same response that calls the tool.
+            stream_manager.finish_speaking()
 
             logger.info("Going to sleep before stopping conversation app.")
             # First, while the app can still reach clients: the phone can't tell an exit from silence.
@@ -454,7 +463,8 @@ def run(
                     break
                 app_lifecycle.wake_up_if_sleeping(robot, logger)
                 # Fresh realtime session for each wake → dialogue handoff.
-                stream_manager._install_handler(build_handler(startup_settings.voice))
+                # Voice now lives on the personality (profile_voices); no startup_voice pin.
+                stream_manager._install_handler(build_handler())
 
             # No enable_wobbling(): that path thrashs the head on TTS/music.
             # Idle BreathingMove already provides gentle antenna + soft body sway.
